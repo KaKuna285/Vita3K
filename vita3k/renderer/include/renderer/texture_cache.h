@@ -43,7 +43,9 @@ struct YUVConversionCache {
 };
 
 enum class Backend : uint32_t;
-static constexpr size_t TextureCacheSize = 1024;
+// DEBUG BUILD ONLY: the arrays hold up to 8192 textures, the size actually used is set
+// at runtime (default 1024, override with V3K_TEXCACHE) to test whether replacing textures causes crashes
+static constexpr size_t TextureCacheSize = 8192;
 
 typedef std::array<uint32_t, 4> TextureGxmDataRepr;
 struct TextureCacheInfo {

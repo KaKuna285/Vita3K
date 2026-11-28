@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <cstdlib>
 #include <renderer/functions.h>
 
 #include <renderer/profile.h>
@@ -290,14 +291,23 @@ using namespace texture;
 bool TextureCache::init(const bool hashless_texture_cache, const fs::path &texture_folder, std::string_view game_id, const size_t sampler_cache_size) {
     use_protect = hashless_texture_cache;
 
+    // DEBUG BUILD ONLY: number of cache slots actually used
+    size_t cache_size = 1024;
+    if (const char *env = std::getenv("V3K_TEXCACHE")) {
+        const long requested = std::strtol(env, nullptr, 10);
+        if (requested >= 64)
+            cache_size = std::min(static_cast<size_t>(requested), TextureCacheSize);
+    }
+    LOG_WARN("[crash_diag] texture cache size: {} (V3K_TEXCACHE to change, max {})", cache_size, TextureCacheSize);
+
     // initialize the texture queue
-    texture_queue.init(TextureCacheSize);
+    texture_queue.init(cache_size);
     // set the proper index of each entry
-    for (size_t i = 0; i < TextureCacheSize; i++)
+    for (size_t i = 0; i < cache_size; i++)
         texture_queue.items[i].content.index = static_cast<int>(i);
 
     // prevent stutter caused by the hashmap resizing
-    texture_lookup.reserve(TextureCacheSize);
+    texture_lookup.reserve(cache_size);
 
     use_sampler_cache = sampler_cache_size > 0;
     if (use_sampler_cache) {
