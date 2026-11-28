@@ -8,6 +8,7 @@
 
 #include <vkutil/vkutil.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -39,7 +40,7 @@ struct Crumb {
     uint32_t flags = 0;
 };
 
-constexpr size_t CRUMB_COUNT = 256;
+constexpr size_t CRUMB_COUNT = 16384;
 constexpr size_t CRUMB_DUMP_COUNT = 48;
 
 inline std::array<Crumb, CRUMB_COUNT> crumbs{};
@@ -118,13 +119,27 @@ inline void dump() {
             const auto checkpoints = checkpoint_queue.getCheckpointDataNV();
             std::snprintf(line, sizeof(line), "GPU checkpoints (%zu): the draw the GPU was working on when it failed", checkpoints.size());
             out(line);
+            uint64_t lowest = UINT64_MAX, highest = 0;
             for (const auto &cp : checkpoints) {
                 const uint64_t seq = reinterpret_cast<uint64_t>(cp.pCheckpointMarker);
                 std::snprintf(line, sizeof(line), "  stage=%s marker=#%llu", vk::to_string(cp.stage).c_str(), static_cast<unsigned long long>(seq));
                 out(line);
-                const Crumb &c = crumbs[seq % CRUMB_COUNT];
-                if (c.seq == seq)
-                    out_crumb(c);
+                lowest = std::min(lowest, seq);
+                highest = std::max(highest, seq);
+            }
+            if (!checkpoints.empty()) {
+                // the failing draw is between the last one the GPU finished and the last one it started
+                constexpr uint64_t MAX_WINDOW = 400;
+                const uint64_t from = (lowest > 2) ? lowest - 2 : 1;
+                const uint64_t to = std::min(highest + 2, from + MAX_WINDOW);
+                std::snprintf(line, sizeof(line), "draws #%llu to #%llu (around the GPU position, %llu draws behind the CPU):",
+                    static_cast<unsigned long long>(from), static_cast<unsigned long long>(to), static_cast<unsigned long long>(last - highest));
+                out(line);
+                for (uint64_t seq = from; seq <= to; seq++) {
+                    const Crumb &c = crumbs[seq % CRUMB_COUNT];
+                    if (c.seq == seq)
+                        out_crumb(c);
+                }
             }
         } catch (const std::exception &e) {
             std::snprintf(line, sizeof(line), "could not read GPU checkpoints: %s", e.what());
@@ -138,10 +153,16 @@ inline void dump() {
     }
 }
 
+inline std::atomic<bool> dumped{ false };
+inline std::atomic<bool> handler_installed{ false };
+
 inline void terminate_handler() {
-    try {
-        dump();
-    } catch (...) {
+    // only once, even if several threads terminate
+    if (!dumped.exchange(true)) {
+        try {
+            dump();
+        } catch (...) {
+        }
     }
     if (previous_terminate)
         previous_terminate();
@@ -151,7 +172,9 @@ inline void terminate_handler() {
 inline void install(vk::Queue queue, bool checkpoints) {
     checkpoint_queue = queue;
     use_checkpoints = checkpoints;
-    previous_terminate = std::set_terminate(terminate_handler);
+    // the renderer is created again for every game, but the handler must only be chained once
+    if (!handler_installed.exchange(true))
+        previous_terminate = std::set_terminate(terminate_handler);
     LOG_INFO("[crash_diag] enabled, GPU checkpoints: {}", checkpoints ? "yes" : "no");
 }
 
