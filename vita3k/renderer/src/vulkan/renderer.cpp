@@ -39,6 +39,7 @@
 #include <overlay/display_manager.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <string_view>
 #include <unordered_set>
@@ -816,6 +817,11 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         }
         if (support_shader_interlock && !physical_device_features.shaderStorageImageExtendedFormats) {
             LOG_WARN("Shader interlock disabled: shaderStorageImageExtendedFormats is required to use color surfaces such as R8 as storage images");
+            support_shader_interlock = false;
+        }
+        // DEBUG BUILD ONLY: allow turning shader interlock off to test whether it causes the crash
+        if (support_shader_interlock && std::getenv("V3K_NO_INTERLOCK")) {
+            LOG_WARN("[crash_diag] Shader interlock disabled by V3K_NO_INTERLOCK");
             support_shader_interlock = false;
         }
         if (support_shader_interlock) {

@@ -11,8 +11,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
+#include <string>
 
 namespace renderer::vulkan::crash_diag {
 
@@ -61,43 +64,77 @@ inline uint64_t record(const Crumb &crumb) {
     return seq;
 }
 
-inline void log_crumb(const Crumb &c) {
-    LOG_CRITICAL("  #{} frame={} prim={} idx={} inst={} color=0x{:08X} vert={:016x} frag={:016x}{}{}{}{}{}",
-        c.seq, c.frame, c.primitive, c.index_count, c.instance_count, c.color_format, c.vert_hash, c.frag_hash,
+// The normal log is asynchronous and drops repeated lines, so on a crash the dump is written
+// directly to stderr and to ~/vita3k-crash-diag.txt, and flushed right away
+inline std::FILE *dump_file = nullptr;
+
+inline void out(const char *line) {
+    std::fprintf(stderr, "[crash_diag] %s\n", line);
+    std::fflush(stderr);
+    if (dump_file) {
+        std::fprintf(dump_file, "%s\n", line);
+        std::fflush(dump_file);
+    }
+}
+
+inline void out_crumb(const Crumb &c) {
+    char line[256];
+    std::snprintf(line, sizeof(line), "  #%llu frame=%llu prim=%u idx=%u inst=%u color=0x%08X vert=%016llx frag=%016llx%s%s%s%s%s",
+        static_cast<unsigned long long>(c.seq), static_cast<unsigned long long>(c.frame), c.primitive, c.index_count, c.instance_count,
+        c.color_format, static_cast<unsigned long long>(c.vert_hash), static_cast<unsigned long long>(c.frag_hash),
         (c.flags & CRUMB_MASKUPDATE) ? " maskupdate" : "",
         (c.flags & CRUMB_INTERLOCK) ? " interlock" : "",
         (c.flags & CRUMB_MASKED_FETCH) ? " masked_fetch" : "",
         (c.flags & CRUMB_ORDERED_FETCH) ? " ordered_fetch" : "",
         (c.flags & CRUMB_FRAGMENT_DISABLED) ? " frag_disabled" : "");
+    out(line);
 }
 
 inline void dump() {
+    if (const char *home = std::getenv("HOME")) {
+        const std::string path = std::string(home) + "/vita3k-crash-diag.txt";
+        dump_file = std::fopen(path.c_str(), "a");
+    }
+
+    char line[256];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(line, sizeof(line), "==== crash at %Y-%m-%d %H:%M:%S ====", std::localtime(&now));
+    out(line);
+
     const uint64_t last = next_seq.load() - 1;
-    LOG_CRITICAL("[crash_diag] last {} Vulkan draws recorded on the CPU side (newest last):", CRUMB_DUMP_COUNT);
+    std::snprintf(line, sizeof(line), "last %zu Vulkan draws recorded on the CPU side (newest last):", CRUMB_DUMP_COUNT);
+    out(line);
     const uint64_t first = (last > CRUMB_DUMP_COUNT) ? last - CRUMB_DUMP_COUNT + 1 : 1;
     for (uint64_t seq = first; seq <= last; seq++) {
         const Crumb &c = crumbs[seq % CRUMB_COUNT];
         if (c.seq == seq)
-            log_crumb(c);
+            out_crumb(c);
     }
 
     if (!use_checkpoints) {
-        LOG_CRITICAL("[crash_diag] VK_NV_device_diagnostic_checkpoints not available, no GPU-side position");
-        return;
+        out("VK_NV_device_diagnostic_checkpoints not available, no GPU-side position");
+    } else {
+        try {
+            const auto checkpoints = checkpoint_queue.getCheckpointDataNV();
+            std::snprintf(line, sizeof(line), "GPU checkpoints (%zu): the draw the GPU was working on when it failed", checkpoints.size());
+            out(line);
+            for (const auto &cp : checkpoints) {
+                const uint64_t seq = reinterpret_cast<uint64_t>(cp.pCheckpointMarker);
+                std::snprintf(line, sizeof(line), "  stage=%s marker=#%llu", vk::to_string(cp.stage).c_str(), static_cast<unsigned long long>(seq));
+                out(line);
+                const Crumb &c = crumbs[seq % CRUMB_COUNT];
+                if (c.seq == seq)
+                    out_crumb(c);
+            }
+        } catch (const std::exception &e) {
+            std::snprintf(line, sizeof(line), "could not read GPU checkpoints: %s", e.what());
+            out(line);
+        }
     }
 
-    try {
-        const auto checkpoints = checkpoint_queue.getCheckpointDataNV();
-        LOG_CRITICAL("[crash_diag] GPU checkpoints ({}): the draw the GPU was working on when it failed", checkpoints.size());
-        for (const auto &cp : checkpoints) {
-            const uint64_t seq = reinterpret_cast<uint64_t>(cp.pCheckpointMarker);
-            LOG_CRITICAL("  stage={} marker=#{}", vk::to_string(cp.stage), seq);
-            const Crumb &c = crumbs[seq % CRUMB_COUNT];
-            if (c.seq == seq)
-                log_crumb(c);
-        }
-    } catch (const std::exception &e) {
-        LOG_CRITICAL("[crash_diag] could not read GPU checkpoints: {}", e.what());
+    if (dump_file) {
+        std::fclose(dump_file);
+        dump_file = nullptr;
     }
 }
 
