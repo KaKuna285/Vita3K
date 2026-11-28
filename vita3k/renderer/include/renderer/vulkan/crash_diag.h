@@ -6,7 +6,7 @@
 #include <util/hash.h>
 #include <util/log.h>
 
-#include <vulkan/vulkan.hpp>
+#include <vkutil/vkutil.h>
 
 #include <array>
 #include <atomic>
