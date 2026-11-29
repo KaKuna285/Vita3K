@@ -15,6 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <renderer/vulkan/crash_diag.h>
 #include <renderer/vulkan/functions.h>
 
 #include <renderer/vulkan/gxm_to_vulkan.h>
@@ -198,6 +199,7 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             assert(current_fence == staging_buffer->waiting_fence);
             // special case, all the staging buffer are occupied by the current scene
             // submit the command buffer and wait for it
+            crash_diag::record_event(crash_diag::EVENT_STAGING_FULL_SUBMIT, staging_idx);
             context->prerender_cmd.end();
             context->cmdbuffers_to_submit.push_back(context->prerender_cmd);
 
@@ -230,6 +232,7 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
             }
         } else {
             // wait for the fence, but don't reset it
+            crash_diag::record_event(crash_diag::EVENT_STAGING_WAIT, staging_idx);
             auto result = state.device.waitForFences(staging_buffer->waiting_fence, VK_TRUE, std::numeric_limits<uint64_t>::max());
             if (result != vk::Result::eSuccess) {
                 LOG_ERROR("Could not wait for fences.");
@@ -251,7 +254,12 @@ void VKTextureCache::prepare_staging_buffer(bool is_configure) {
         if (staging_buffer->buffer.size < current_texture->memory_needed) {
             // we need to create a bigger buffer
             // destroy the previous one if there is, no need to defer destroy it as we know it is no longer being used
-            staging_buffer->buffer.destroy();
+            crash_diag::record_event(crash_diag::EVENT_STAGING_GROW, static_cast<uint32_t>(current_texture->memory_needed));
+            if (staging_defer && staging_buffer->buffer.buffer)
+                // DEBUG BUILD ONLY: V3K_STAGING_DEFER, do not trust that it is unused
+                state.frame().destroy_queue.add_buffer(staging_buffer->buffer);
+            else
+                staging_buffer->buffer.destroy();
 
             staging_buffer->buffer.size = current_texture->memory_needed;
             staging_buffer->buffer.init_buffer(vk::BufferUsageFlagBits::eTransferSrc, vkutil::vma_mapped_alloc);
@@ -290,6 +298,8 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
     if (const char *env = std::getenv("V3K_TEX_DELAY"))
         retire_delay = std::strtoull(env, nullptr, 10);
     LOG_WARN("[crash_diag] replaced texture images destroyed after {} (V3K_TEX_DELAY frames, 0 = normal destroy queue)", retire_delay);
+    staging_defer = std::getenv("V3K_STAGING_DEFER") != nullptr;
+    LOG_WARN("[crash_diag] staging buffers destroyed {} (V3K_STAGING_DEFER)", staging_defer ? "through the destroy queue" : "immediately (normal)");
 
     // check for linear filtering on depth support
     const vk::FormatProperties depth_linear = state.physical_device.getFormatProperties(state.deep_stencil_use);
@@ -414,6 +424,7 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
     // In case the cache is full, no need to put the previous image in the destroy queue
     // because of texture importation, we must be careful when destroying an image
     if (image.image) {
+        crash_diag::record_event(crash_diag::EVENT_TEX_REPLACE, static_cast<uint32_t>(current_texture - textures.data()));
         if (retire_delay > 0) {
             // DEBUG BUILD ONLY: delayed destruction
             const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
@@ -644,6 +655,7 @@ void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
     // In case the cache is full, no need to put the previous image in the destroy queue
     // because of texture importation, we must be careful when destroying an image
     if (image.image) {
+        crash_diag::record_event(crash_diag::EVENT_TEX_REPLACE, static_cast<uint32_t>(current_texture - textures.data()));
         if (retire_delay > 0) {
             // DEBUG BUILD ONLY: delayed destruction
             const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
