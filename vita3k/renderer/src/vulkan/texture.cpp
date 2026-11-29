@@ -25,7 +25,10 @@
 #include <gxm/types.h>
 #include <renderer/functions.h>
 #include <util/align.h>
+#include <util/log.h>
 #include <vkutil/vkutil.h>
+
+#include <cstdlib>
 
 namespace renderer::vulkan {
 
@@ -73,6 +76,8 @@ void VKTextureCache::cleanup() {
         staging.scene_timestamp = ~0;
         staging.frame_timestamp = ~0;
     }
+
+    retired_textures.clear();
 
     staging_idx = 0;
     last_waited_scene = 0;
@@ -280,6 +285,12 @@ bool VKTextureCache::init(const bool hashless_texture_cache, const fs::path &tex
 
     samplers.resize(max_sampler_used);
 
+    // DEBUG BUILD ONLY: keep the images of replaced textures alive for longer to test for a lifetime race
+    retire_delay = 0;
+    if (const char *env = std::getenv("V3K_TEX_DELAY"))
+        retire_delay = std::strtoull(env, nullptr, 10);
+    LOG_WARN("[crash_diag] replaced texture images destroyed after {} (V3K_TEX_DELAY frames, 0 = normal destroy queue)", retire_delay);
+
     // check for linear filtering on depth support
     const vk::FormatProperties depth_linear = state.physical_device.getFormatProperties(state.deep_stencil_use);
     const vk::FormatProperties x8d24_support = state.physical_device.getFormatProperties(vk::Format::eX8D24UnormPack32);
@@ -402,8 +413,20 @@ void VKTextureCache::configure_texture(const SceGxmTexture &gxm_texture) {
 
     // In case the cache is full, no need to put the previous image in the destroy queue
     // because of texture importation, we must be careful when destroying an image
-    if (image.image)
-        state.frame().destroy_queue.add_image(image);
+    if (image.image) {
+        if (retire_delay > 0) {
+            // DEBUG BUILD ONLY: delayed destruction
+            const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
+            retired_textures.emplace_back(frame, std::move(image));
+        } else {
+            state.frame().destroy_queue.add_image(image);
+        }
+    }
+    if (retire_delay > 0) {
+        const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
+        while (!retired_textures.empty() && retired_textures.front().first + retire_delay < frame)
+            retired_textures.pop_front();
+    }
 
     // manually initialize the image
     image.width = width;
@@ -620,8 +643,20 @@ void VKTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_format, 
     vkutil::Image &image = current_texture->texture;
     // In case the cache is full, no need to put the previous image in the destroy queue
     // because of texture importation, we must be careful when destroying an image
-    if (image.image)
-        state.frame().destroy_queue.add_image(image);
+    if (image.image) {
+        if (retire_delay > 0) {
+            // DEBUG BUILD ONLY: delayed destruction
+            const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
+            retired_textures.emplace_back(frame, std::move(image));
+        } else {
+            state.frame().destroy_queue.add_image(image);
+        }
+    }
+    if (retire_delay > 0) {
+        const uint64_t frame = reinterpret_cast<VKContext *>(state.context)->frame_timestamp;
+        while (!retired_textures.empty() && retired_textures.front().first + retire_delay < frame)
+            retired_textures.pop_front();
+    }
 
     vk::Format vk_format = texture::translate_format(base_format);
     if (is_srgb)

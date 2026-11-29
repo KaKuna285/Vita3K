@@ -22,6 +22,9 @@
 #include <shader/uniform_block.h>
 #include <vkutil/objects.h>
 
+#include <deque>
+#include <utility>
+
 struct MemState;
 
 namespace renderer::vulkan {
@@ -63,6 +66,10 @@ struct VKTextureCache : public TextureCache {
 
     std::array<TextureCacheEntry, TextureCacheSize> textures;
     std::vector<vk::Sampler> samplers;
+
+    // DEBUG BUILD ONLY: images of replaced textures, kept alive for retire_delay frames (V3K_TEX_DELAY)
+    std::deque<std::pair<uint64_t, vkutil::Image>> retired_textures;
+    uint64_t retire_delay = 0;
 
     TextureCacheEntry *current_texture = nullptr;
     const SceGxmTexture *gxm_texture = nullptr;

@@ -11,12 +11,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <exception>
 #include <string>
+#include <thread>
 
 namespace renderer::vulkan::crash_diag {
 
@@ -155,6 +157,7 @@ inline void dump() {
 
 inline std::atomic<bool> dumped{ false };
 inline std::atomic<bool> handler_installed{ false };
+inline std::atomic<bool> dump_done{ false };
 
 inline void terminate_handler() {
     // only once, even if several threads terminate
@@ -163,6 +166,11 @@ inline void terminate_handler() {
             dump();
         } catch (...) {
         }
+        dump_done = true;
+    } else {
+        // another thread is writing the dump, give it time to finish before aborting
+        for (int i = 0; i < 500 && !dump_done; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     if (previous_terminate)
         previous_terminate();
