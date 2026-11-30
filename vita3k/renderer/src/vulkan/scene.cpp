@@ -28,6 +28,18 @@
 
 namespace renderer::vulkan {
 
+// DEBUG BUILD ONLY: how far the end of [addr, addr + size) is from the end of its mapped block
+static void diag_check_access(VKContext &context, uint32_t kind, Address addr, uint64_t size) {
+    if (!context.state.features.enable_memory_mapping || addr == 0)
+        return;
+    const auto &mapped = context.state.mapped_memories;
+    const auto it = mapped.lower_bound(addr);
+    int64_t headroom = INT64_MIN;
+    if (it != mapped.end() && static_cast<uint64_t>(it->first) + it->second.size > addr)
+        headroom = static_cast<int64_t>(static_cast<uint64_t>(it->first) + it->second.size) - static_cast<int64_t>(addr + size);
+    crash_diag::note_access(kind, addr, static_cast<uint32_t>(size), headroom);
+}
+
 void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *program, const bool vertex_shader, const int block_num, const int size, Ptr<uint8_t> data) {
     auto offset = program->uniform_buffer_data_offsets.at(block_num);
     if (offset == static_cast<std::uint32_t>(-1)) {
@@ -41,6 +53,9 @@ void set_uniform_buffer(VKContext &context, MemState &mem, const ShaderProgram *
             context.state.buffer_trapping.access_buffer(data.address(), data_size_upload, mem, false, true);
         }
 
+        // DEBUG BUILD ONLY: the shader can read the whole declared size
+        diag_check_access(context, vertex_shader ? crash_diag::ACCESS_VERT_UNIFORM : crash_diag::ACCESS_FRAG_UNIFORM, data.address(),
+            std::max<uint64_t>(data_size_upload, program->uniform_buffer_sizes.at(block_num) * 4ULL));
         const uint64_t buffer_address = context.state.get_matching_device_address(data.address());
         if (vertex_shader) {
             context.curr_vert_ublock.set_buffer_address(block_num, buffer_address);
@@ -278,6 +293,12 @@ static void bind_vertex_streams(VKContext &context, MemState &mem, uint32_t inst
             const size_t data_passed_length = gxm::is_stream_instancing(index_source) ? ((instance_count - 1) * stream.stride) : (max_index * stream.stride);
             const size_t data_length = attribute.offset + data_passed_length + attribute_size;
             state.vertex_streams[attribute.streamIndex].size = std::max<size_t>(state.vertex_streams[attribute.streamIndex].size, data_length);
+        }
+
+        // DEBUG BUILD ONLY
+        for (int i = 0; i < max_stream_idx; i++) {
+            if (state.vertex_streams[i].data)
+                diag_check_access(context, crash_diag::ACCESS_VERTEX_STREAM, state.vertex_streams[i].data.address(), state.vertex_streams[i].size);
         }
 
         for (int i = 0; i < max_stream_idx; i++) {
@@ -574,6 +595,8 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
             max_index = trapped_buffer->extra;
         }
+        // DEBUG BUILD ONLY
+        diag_check_access(context, crash_diag::ACCESS_INDEX, indices.address(), count * index_size);
         context.render_cmd.bindIndexBuffer(buffer, offset, index_type);
     } else if (!ordered_indices) {
         const size_t index_buffer_size = index_size * count;

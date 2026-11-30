@@ -1572,7 +1572,8 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     }
 
     case MappingMethod::DoubleBuffer: {
-        vkutil::Buffer buffer(size + KiB(4));
+        // DEBUG BUILD ONLY: padding configurable with V3K_MAP_PAD (upstream: 4 KiB)
+        vkutil::Buffer buffer(size + crash_diag::map_padding());
         buffer.init_buffer(mapped_memory_flags, vkutil::vma_mapped_alloc);
 
         vk::BufferDeviceAddressInfoKHR address_info{
@@ -1589,6 +1590,10 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
         break;
     }
 
+    // DEBUG BUILD ONLY
+    crash_diag::note_map(address.address(), size);
+    LOG_INFO("[crash_diag] mapped 0x{:08X} - 0x{:08X} ({} bytes)", address.address(), address.address() + size, size);
+
     return true;
 }
 
@@ -1600,6 +1605,10 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         LOG_CRITICAL("Could not find mapped memory to erase");
         return;
     }
+
+    // DEBUG BUILD ONLY
+    crash_diag::note_unmap(address.address());
+    LOG_INFO("[crash_diag] unmapped 0x{:08X} ({} bytes)", address.address(), ite->second.size);
 
     // we need to wait in case the buffer is being used
     device.waitIdle();
@@ -1917,6 +1926,7 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
         temp_buffer.mapped_location += addr - mem_it->first;
         temp_buffer.extra = ~0;
 
+        crash_diag::note_copy(addr, size, temp_buffer.mapped_location, Ptr<void>(addr).get(mem), true);
         memcpy(temp_buffer.mapped_location, Ptr<void>(addr).get(mem), size);
         return &temp_buffer;
     }
@@ -1926,9 +1936,13 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     if (it != trapped_buffers.end()) {
         // must check if everything match
         TrappedBuffer &buffer = it->second;
-        if (!buffer.dirty && buffer.size >= size)
+        if (!buffer.dirty && buffer.size >= size) {
             // nothing to change
+            // DEBUG BUILD ONLY: check that the copy is really up to date
+            if (buffer.mapped_location)
+                crash_diag::note_copy(addr, size, buffer.mapped_location, Ptr<void>(addr).get(mem), false);
             return &it->second;
+        }
     } else {
         it = trapped_buffers.emplace(std::piecewise_construct, std::forward_as_tuple(addr), std::forward_as_tuple()).first;
         is_new = true;
@@ -1976,6 +1990,7 @@ TrappedBuffer *BufferTrapping::access_buffer(Address addr, uint32_t size, MemSta
     });
 
     // copy back the data as it was non-existent or dirty
+    crash_diag::note_copy(addr, size, it->second.mapped_location, Ptr<void>(addr).get(mem), true);
     memcpy(it->second.mapped_location, Ptr<void>(addr).get(mem), size);
 
     return &it->second;
